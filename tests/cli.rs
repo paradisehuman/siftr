@@ -3,7 +3,10 @@
 use std::{
     fs,
     io::Write,
+    os::{fd::OwnedFd, unix::net::UnixStream},
     process::{Command, Stdio},
+    thread::sleep,
+    time::{Duration, Instant},
 };
 
 use tempfile::TempDir;
@@ -197,6 +200,30 @@ fn standard_input() {
         run_with_stdin(&t, &["b", "-"], Some("a\nb\n")).stdout,
         "b\n"
     );
+}
+
+/// Editors and other programs often run commands with a socket for standard
+/// input that they neither write to nor close.
+#[test]
+fn an_idle_socket_on_standard_input_is_not_waited_for() {
+    let t = tree();
+    let (_open, stdin) = UnixStream::pair().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_siftr"))
+        .current_dir(t.path())
+        .args(["-l", "bar"])
+        .stdin(OwnedFd::from(stdin))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            panic!("still waiting for standard input");
+        }
+        sleep(Duration::from_millis(10));
+    }
+    assert_eq!(child.wait_with_output().unwrap().stdout, b"sub/b.rs\n");
 }
 
 #[test]

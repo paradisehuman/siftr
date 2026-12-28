@@ -296,11 +296,11 @@ fn is_binary(haystack: &[u8]) -> bool {
     memchr::memchr(0, &haystack[..haystack.len().min(8000)]).is_some()
 }
 
-/// Whether standard input is a pipe, socket or file, as opposed to a terminal
-/// or `/dev/null`.
+/// Whether something is piped or redirected into standard input.
+///
+/// Sockets do not count. Shells use pipes, while editors and other programs
+/// often leave an idle socket there, which would never reach its end. An
+/// explicit `-` reads from anything.
 fn stdin_has_data() -> bool {
-    fs::metadata("/dev/stdin").is_ok_and(|m| {
-        let kind = m.file_type();
-        kind.is_fifo() || kind.is_file() || kind.is_socket()
-    })
+    fs::metadata("/dev/stdin").is_ok_and(|m| m.file_type().is_fifo() || m.is_file())
 }
