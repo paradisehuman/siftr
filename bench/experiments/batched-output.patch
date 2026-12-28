@@ -1,0 +1,60 @@
+diff --git a/src/main.rs b/src/main.rs
+index b9b31e1..2d311f6 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -147,8 +147,9 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
+             // Clones do not share the regex engine's scratch space, so threads
+             // never contend for it.
+             let matcher = matcher.clone();
+-            let (mut haystack, mut out) = (vec![], vec![]);
+             let app = &app;
++            let mut haystack = vec![];
++            let mut out = Flush(vec![], &app.output);
+             move |found| {
+                 let result = found.and_then(|found| match read(&found.path, &mut haystack) {
+                     Ok(()) => Ok(found),
+@@ -156,7 +157,7 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
+                 });
+                 match result {
+                     Ok(Found { path, explicit }) => {
+-                        app.search_bytes(&matcher, &path, explicit, &haystack, &mut out)
++                        app.search_bytes(&matcher, &path, explicit, &haystack, &mut out.0)
+                     }
+                     Err((path, error)) => {
+                         app.failed.store(true, Relaxed);
+@@ -203,7 +204,6 @@ impl App<'_> {
+         if binary && !explicit {
+             return ControlFlow::Continue(());
+         }
+-        out.clear();
+         let mut options = self.search_options;
+         let shown = if self.strip_dot {
+             path.strip_prefix(".").unwrap_or(path)
+@@ -241,7 +241,12 @@ impl App<'_> {
+         } else if binary {
+             printer.binary_matches();
+         }
+-        self.output.write(shown, out)
++        if out.len() < 1 << 16 {
++            return ControlFlow::Continue(());
++        }
++        let flow = self.output.write(shown, out);
++        out.clear();
++        flow
+     }
+ }
+ 
+@@ -309,3 +314,13 @@ fn stdin_has_data() -> bool {
+         kind.is_fifo() || kind.is_file() || kind.is_socket()
+     })
+ }
++
++struct Flush<'a>(Vec<u8>, &'a Output);
++
++impl Drop for Flush<'_> {
++    fn drop(&mut self) {
++        if !self.0.is_empty() {
++            let _ = self.1.print(&self.0);
++        }
++    }
++}

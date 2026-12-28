@@ -1,0 +1,64 @@
+diff --git a/src/walk.rs b/src/walk.rs
+index 4c0066e..6d07b73 100644
+--- a/src/walk.rs
++++ b/src/walk.rs
+@@ -46,10 +46,14 @@ where
+         for _ in 0..opts.threads.max(1) {
+             scope.spawn(|| {
+                 let mut visit = make_visitor();
+-                while let Some(work) = queue.pop() {
+-                    let _done = Done(&queue);
+-                    if process(work, opts, &queue, &mut visit).is_break() {
+-                        queue.stop();
++                let mut batch = vec![];
++                while queue.pop_batch(&mut batch, opts.threads) {
++                    let _done = Done(&queue, batch.len());
++                    for work in batch.drain(..) {
++                        if process(work, opts, &queue, &mut visit).is_break() {
++                            queue.stop();
++                            break;
++                        }
+                     }
+                 }
+             });
+@@ -215,15 +219,19 @@ impl Queue {
+         }
+     }
+ 
+-    /// Waits for an item. Returns `None` once there will be no more.
+-    fn pop(&self) -> Option<Work> {
++    /// Waits for work and moves a fair share of it, up to 32 items, into
++    /// `batch`. Returns false once there will be no more.
++    fn pop_batch(&self, batch: &mut Vec<Work>, threads: usize) -> bool {
+         let mut state = self.state.lock().unwrap();
+         loop {
+             if state.unfinished == 0 {
+-                return None;
++                return false;
+             }
+-            if let Some(work) = state.ready.pop() {
+-                return Some(work);
++            let ready = state.ready.len();
++            if ready > 0 {
++                let share = (ready / (2 * threads.max(1))).clamp(1, 32);
++                batch.extend(state.ready.drain(ready - share..).rev());
++                return true;
+             }
+             state = self.changed.wait(state).unwrap();
+         }
+@@ -239,13 +247,13 @@ impl Queue {
+ 
+ /// Marks one item as finished when dropped, even if the visitor panicked, so
+ /// that the other threads never wait for it.
+-struct Done<'q>(&'q Queue);
++struct Done<'q>(&'q Queue, usize);
+ 
+ impl Drop for Done<'_> {
+     fn drop(&mut self) {
+         let mut state = self.0.state.lock().unwrap();
+         // Already zero if the walk was stopped.
+-        state.unfinished = state.unfinished.saturating_sub(1);
++        state.unfinished = state.unfinished.saturating_sub(self.1);
+         if state.unfinished == 0 {
+             self.0.changed.notify_all();
+         }

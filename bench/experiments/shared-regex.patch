@@ -1,0 +1,22 @@
+diff --git a/src/main.rs b/src/main.rs
+index b9b31e1..bcc9b18 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -146,7 +146,7 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
+         walk(&paths, &walk_options, || {
+             // Clones do not share the regex engine's scratch space, so threads
+             // never contend for it.
+-            let matcher = matcher.clone();
++            let matcher = &matcher;
+             let (mut haystack, mut out) = (vec![], vec![]);
+             let app = &app;
+             move |found| {
+@@ -156,7 +156,7 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
+                 });
+                 match result {
+                     Ok(Found { path, explicit }) => {
+-                        app.search_bytes(&matcher, &path, explicit, &haystack, &mut out)
++                        app.search_bytes(matcher, &path, explicit, &haystack, &mut out)
+                     }
+                     Err((path, error)) => {
+                         app.failed.store(true, Relaxed);

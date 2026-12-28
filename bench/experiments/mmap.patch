@@ -1,0 +1,89 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 1e8490b..fc97065 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -176,6 +176,15 @@ version = "2.8.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
+ 
++[[package]]
++name = "memmap2"
++version = "0.9.12"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
++dependencies = [
++ "libc",
++]
++
+ [[package]]
+ name = "once_cell"
+ version = "1.21.4"
+@@ -248,6 +257,7 @@ version = "0.1.0"
+ dependencies = [
+  "clap",
+  "memchr",
++ "memmap2",
+  "regex-automata",
+  "regex-syntax",
+  "tempfile",
+diff --git a/Cargo.toml b/Cargo.toml
+index bcd783f..46681bc 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13,6 +13,7 @@ categories = ["command-line-utilities", "text-processing"]
+ [dependencies]
+ clap = { version = "4.6.10", features = ["derive"] }
+ memchr = "2"
++memmap2 = "0.9"
+ regex-automata = "0.4"
+ regex-syntax = "0.8"
+ 
+diff --git a/src/main.rs b/src/main.rs
+index b9b31e1..0b05c85 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -147,17 +147,21 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
+             // Clones do not share the regex engine's scratch space, so threads
+             // never contend for it.
+             let matcher = matcher.clone();
+-            let (mut haystack, mut out) = (vec![], vec![]);
++            let mut out = vec![];
+             let app = &app;
+             move |found| {
+-                let result = found.and_then(|found| match read(&found.path, &mut haystack) {
+-                    Ok(()) => Ok(found),
++                let result = found.and_then(|found| match read(&found.path) {
++                    Ok(map) => Ok((found, map)),
+                     Err(error) => Err((found.path, error)),
+                 });
+                 match result {
+-                    Ok(Found { path, explicit }) => {
+-                        app.search_bytes(&matcher, &path, explicit, &haystack, &mut out)
+-                    }
++                    Ok((Found { path, explicit }, map)) => app.search_bytes(
++                        &matcher,
++                        &path,
++                        explicit,
++                        map.as_deref().unwrap_or(&[]),
++                        &mut out,
++                    ),
+                     Err((path, error)) => {
+                         app.failed.store(true, Relaxed);
+                         eprintln!("siftr: {}: {error}", path.display());
+@@ -291,9 +295,13 @@ impl Output {
+     }
+ }
+ 
+-fn read(path: &Path, haystack: &mut Vec<u8>) -> io::Result<()> {
+-    haystack.clear();
+-    File::open(path)?.read_to_end(haystack).map(drop)
++fn read(path: &Path) -> io::Result<Option<memmap2::Mmap>> {
++    let file = File::open(path)?;
++    if file.metadata()?.len() == 0 {
++        return Ok(None);
++    }
++    // SAFETY: experiment only; another process could truncate the file.
++    unsafe { memmap2::Mmap::map(&file) }.map(Some)
+ }
+ 
+ /// A NUL byte near the start means binary. This is the rule git uses.
