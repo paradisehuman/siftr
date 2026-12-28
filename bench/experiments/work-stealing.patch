@@ -1,0 +1,230 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 1e8490b..fedf908 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -119,6 +119,31 @@ version = "1.0.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
+ 
++[[package]]
++name = "crossbeam-deque"
++version = "0.8.8"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
++dependencies = [
++ "crossbeam-epoch",
++ "crossbeam-utils",
++]
++
++[[package]]
++name = "crossbeam-epoch"
++version = "0.9.21"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
++dependencies = [
++ "crossbeam-utils",
++]
++
++[[package]]
++name = "crossbeam-utils"
++version = "0.8.23"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
++
+ [[package]]
+ name = "errno"
+ version = "0.3.15"
+@@ -247,6 +272,7 @@ name = "siftr"
+ version = "0.1.0"
+ dependencies = [
+  "clap",
++ "crossbeam-deque",
+  "memchr",
+  "regex-automata",
+  "regex-syntax",
+diff --git a/Cargo.toml b/Cargo.toml
+index bcd783f..69402d6 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13,6 +13,7 @@ categories = ["command-line-utilities", "text-processing"]
+ [dependencies]
+ clap = { version = "4.6.10", features = ["derive"] }
+ memchr = "2"
++crossbeam-deque = "0.8"
+ regex-automata = "0.4"
+ regex-syntax = "0.8"
+ 
+diff --git a/src/walk.rs b/src/walk.rs
+index 4c0066e..e6e1554 100644
+--- a/src/walk.rs
++++ b/src/walk.rs
+@@ -5,10 +5,12 @@ use std::{
+     ops::ControlFlow,
+     os::unix::ffi::OsStrExt,
+     path::{Path, PathBuf},
+-    sync::{Condvar, Mutex},
++    sync::atomic::{AtomicBool, AtomicUsize, Ordering::*},
+     thread,
+ };
+ 
++use crossbeam_deque::{Steal, Worker as Local};
++
+ use crate::ignore::{IgnoreStack, Present, Rules, Verdict, strip_len};
+ 
+ #[derive(Clone, Debug)]
+@@ -40,23 +42,67 @@ pub fn walk<V>(roots: &[PathBuf], opts: &WalkOptions, make_visitor: impl Fn() ->
+ where
+     V: FnMut(WalkResult) -> ControlFlow<()>,
+ {
+-    // Reversed because the queue is last in, first out.
+-    let queue = Queue::new(roots.iter().rev().cloned().map(Work::Root).collect());
++    let threads = opts.threads.max(1);
++    let locals: Vec<Local<Work>> = (0..threads).map(|_| Local::new_lifo()).collect();
++    let stealers: Vec<_> = locals.iter().map(Local::stealer).collect();
++    let unfinished = AtomicUsize::new(roots.len());
++    let stopped = AtomicBool::new(false);
++    for (i, root) in roots.iter().rev().cloned().enumerate() {
++        locals[i % threads].push(Work::Root(root));
++    }
+     thread::scope(|scope| {
+-        for _ in 0..opts.threads.max(1) {
++        for local in locals {
+             scope.spawn(|| {
++                let queue = Queue {
++                    local,
++                    unfinished: &unfinished,
++                };
+                 let mut visit = make_visitor();
+-                while let Some(work) = queue.pop() {
+-                    let _done = Done(&queue);
++                let mut idle = 0u32;
++                while !stopped.load(Relaxed) && unfinished.load(Acquire) > 0 {
++                    let work = queue.local.pop().or_else(|| {
++                        stealers.iter().find_map(|s| {
++                            loop {
++                                match s.steal_batch_and_pop(&queue.local) {
++                                    Steal::Success(work) => return Some(work),
++                                    Steal::Empty => return None,
++                                    Steal::Retry => {}
++                                }
++                            }
++                        })
++                    });
++                    let Some(work) = work else {
++                        idle += 1;
++                        if idle < 64 {
++                            std::hint::spin_loop();
++                        } else {
++                            thread::sleep(std::time::Duration::from_micros(50));
++                        }
++                        continue;
++                    };
++                    idle = 0;
+                     if process(work, opts, &queue, &mut visit).is_break() {
+-                        queue.stop();
++                        stopped.store(true, Relaxed);
+                     }
++                    unfinished.fetch_sub(1, Release);
+                 }
+             });
+         }
+     });
+ }
+ 
++struct Queue<'a> {
++    local: Local<Work>,
++    unfinished: &'a AtomicUsize,
++}
++
++impl Queue<'_> {
++    fn push(&self, work: Vec<Work>) {
++        self.unfinished.fetch_add(work.len(), Release);
++        work.into_iter().for_each(|work| self.local.push(work));
++    }
++}
++
+ enum Work {
+     Root(PathBuf),
+     File(PathBuf),
+@@ -177,81 +223,6 @@ fn passes(path: &Path, is_dir: bool, root_len: usize, opts: &WalkOptions) -> boo
+         })
+ }
+ 
+-/// A shared stack of work that knows when all of it is finished.
+-///
+-/// Last in, first out keeps the walk roughly depth-first, so the queue holds
+-/// the siblings along a few paths rather than a whole level of the tree.
+-struct Queue {
+-    state: Mutex<State>,
+-    changed: Condvar,
+-}
+-
+-struct State {
+-    ready: Vec<Work>,
+-    /// Items that are ready or being processed. Zero means the walk is over,
+-    /// since only processing can add more.
+-    unfinished: usize,
+-}
+-
+-impl Queue {
+-    fn new(ready: Vec<Work>) -> Queue {
+-        let unfinished = ready.len();
+-        Queue {
+-            state: Mutex::new(State { ready, unfinished }),
+-            changed: Condvar::new(),
+-        }
+-    }
+-
+-    fn push(&self, mut work: Vec<Work>) {
+-        if work.is_empty() {
+-            return;
+-        }
+-        let mut state = self.state.lock().unwrap();
+-        // Once stopped there may be nobody left to do the work.
+-        if state.unfinished > 0 {
+-            state.unfinished += work.len();
+-            state.ready.append(&mut work);
+-            self.changed.notify_all();
+-        }
+-    }
+-
+-    /// Waits for an item. Returns `None` once there will be no more.
+-    fn pop(&self) -> Option<Work> {
+-        let mut state = self.state.lock().unwrap();
+-        loop {
+-            if state.unfinished == 0 {
+-                return None;
+-            }
+-            if let Some(work) = state.ready.pop() {
+-                return Some(work);
+-            }
+-            state = self.changed.wait(state).unwrap();
+-        }
+-    }
+-
+-    fn stop(&self) {
+-        let mut state = self.state.lock().unwrap();
+-        state.ready.clear();
+-        state.unfinished = 0;
+-        self.changed.notify_all();
+-    }
+-}
+-
+-/// Marks one item as finished when dropped, even if the visitor panicked, so
+-/// that the other threads never wait for it.
+-struct Done<'q>(&'q Queue);
+-
+-impl Drop for Done<'_> {
+-    fn drop(&mut self) {
+-        let mut state = self.0.state.lock().unwrap();
+-        // Already zero if the walk was stopped.
+-        state.unfinished = state.unfinished.saturating_sub(1);
+-        if state.unfinished == 0 {
+-            self.0.changed.notify_all();
+-        }
+-    }
+-}
+-
+ #[cfg(test)]
+ mod tests {
+     use std::{fs, path::Path, sync::Mutex};

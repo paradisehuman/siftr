@@ -1,0 +1,26 @@
+diff --git a/src/walk.rs b/src/walk.rs
+index 4c0066e..b221d83 100644
+--- a/src/walk.rs
++++ b/src/walk.rs
+@@ -105,7 +105,20 @@ fn process(
+             root_len,
+         } => {
+             match read_directory(&path, &above, root_len, opts) {
+-                Ok(found) => queue.push(found),
++                Ok(found) => {
++                    let (files, directories): (Vec<_>, Vec<_>) = found
++                        .into_iter()
++                        .partition(|work| matches!(work, Work::File(_)));
++                    queue.push(directories);
++                    for file in files {
++                        if let Work::File(path) = file {
++                            visit(Ok(Found {
++                                path,
++                                explicit: false,
++                            }))?;
++                        }
++                    }
++                }
+                 Err(error) => visit(Err((path, error)))?,
+             }
+             ControlFlow::Continue(())

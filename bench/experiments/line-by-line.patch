@@ -1,0 +1,39 @@
+diff --git a/src/searcher.rs b/src/searcher.rs
+index 8d564a1..1d63506 100644
+--- a/src/searcher.rs
++++ b/src/searcher.rs
+@@ -110,22 +110,19 @@ impl Iterator for MatchingLines<'_, '_> {
+     type Item = Span;
+ 
+     fn next(&mut self) -> Option<Span> {
+-        // Also rejects the empty match just past a final newline, where there
+-        // is no line.
+-        if self.at >= self.haystack.len() {
+-            return None;
+-        }
+-        let (found, _) = self.matcher.find_at(self.haystack, self.at)?;
+-        if found == self.haystack.len() && self.haystack.ends_with(b"\n") {
+-            return None;
++        while self.at < self.haystack.len() {
++            let start = self.at;
++            self.at = line_end(self.haystack, start);
++            let line = &self.haystack[start..self.at];
++            let line = line.strip_suffix(b"\n").unwrap_or(line);
++            if self.matcher.find_at(line, 0).is_some() {
++                return Some(Span {
++                    start,
++                    next: self.at,
++                });
++            }
+         }
+-        let start =
+-            memrchr(b'\n', &self.haystack[self.at..found]).map_or(self.at, |i| self.at + i + 1);
+-        self.at = line_end(self.haystack, found);
+-        Some(Span {
+-            start,
+-            next: self.at,
+-        })
++        None
+     }
+ }
+ 

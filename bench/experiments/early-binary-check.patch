@@ -1,0 +1,38 @@
+diff --git a/src/main.rs b/src/main.rs
+index b9b31e1..6346911 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -150,9 +150,11 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
+             let (mut haystack, mut out) = (vec![], vec![]);
+             let app = &app;
+             move |found| {
+-                let result = found.and_then(|found| match read(&found.path, &mut haystack) {
+-                    Ok(()) => Ok(found),
+-                    Err(error) => Err((found.path, error)),
++                let result = found.and_then(|found| {
++                    match read(&found.path, &mut haystack, app.args.text || found.explicit) {
++                        Ok(()) => Ok(found),
++                        Err(error) => Err((found.path, error)),
++                    }
+                 });
+                 match result {
+                     Ok(Found { path, explicit }) => {
+@@ -291,9 +293,16 @@ impl Output {
+     }
+ }
+ 
+-fn read(path: &Path, haystack: &mut Vec<u8>) -> io::Result<()> {
++fn read(path: &Path, haystack: &mut Vec<u8>, whole: bool) -> io::Result<()> {
+     haystack.clear();
+-    File::open(path)?.read_to_end(haystack).map(drop)
++    let mut file = File::open(path)?;
++    if !whole {
++        Read::by_ref(&mut file).take(8000).read_to_end(haystack)?;
++        if haystack.len() < 8000 || is_binary(haystack) {
++            return Ok(());
++        }
++    }
++    file.read_to_end(haystack).map(drop)
+ }
+ 
+ /// A NUL byte near the start means binary. This is the rule git uses.
