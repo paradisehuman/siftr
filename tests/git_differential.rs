@@ -106,44 +106,43 @@ fn git(root: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// Compares 75 random trees. They sit side by side in one repository: ignore
+/// files only affect their own directory, so the trees stay independent while
+/// git has to run just once.
 fn compare(shard: u64) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     git(root, &["init", "-q"]);
     for round in 0..75 {
         let mut random = Random(0x9e37_79b9_7f4a_7c15 ^ (shard * 1000 + round + 1));
-        for entry in fs::read_dir(root).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() && !path.ends_with(".git") {
-                fs::remove_dir_all(path).unwrap();
-            } else if path.is_file() {
-                fs::remove_file(path).unwrap();
-            }
-        }
-        random.fill(root, 0);
-        // The machine's own global excludes must not influence the result.
-        let args = [
-            "-c",
-            "core.excludesFile=/dev/null",
-            "ls-files",
-            "-o",
-            "-z",
-            "--exclude-standard",
-        ];
-        let expected: BTreeSet<String> = git(root, &args)
-            .split_terminator('\0')
-            .map(String::from)
-            .collect();
-        let actual = siftr_files(root);
-        if actual != expected {
-            let kept = temp.keep();
-            panic!(
-                "shard {shard} round {round}, tree kept at {}\nonly siftr: {:?}\nonly git: {:?}",
-                kept.display(),
-                actual.difference(&expected).collect::<Vec<_>>(),
-                expected.difference(&actual).collect::<Vec<_>>()
-            );
-        }
+        random.fill(&root.join(format!("tree{round}")), 0);
+    }
+    // The machine's own global excludes must not influence the result.
+    let args = [
+        "-c",
+        "core.excludesFile=/dev/null",
+        "ls-files",
+        "-o",
+        "-z",
+        "--exclude-standard",
+    ];
+    let expected: BTreeSet<String> = git(root, &args)
+        .split_terminator('\0')
+        .map(String::from)
+        .collect();
+    let actual = siftr_files(root);
+    assert!(
+        expected.len() > 100,
+        "the trees are too small to prove anything"
+    );
+    if actual != expected {
+        let kept = temp.keep();
+        panic!(
+            "shard {shard}, trees kept at {}\nonly siftr: {:?}\nonly git: {:?}",
+            kept.display(),
+            actual.difference(&expected).collect::<Vec<_>>(),
+            expected.difference(&actual).collect::<Vec<_>>()
+        );
     }
 }
 
