@@ -1,7 +1,7 @@
 mod cli;
 
 use std::{
-    fs::{self, File},
+    fs,
     io::{self, IsTerminal, Read, Write},
     ops::ControlFlow,
     os::unix::{ffi::OsStrExt, fs::FileTypeExt},
@@ -16,6 +16,7 @@ use std::{
 
 use clap::Parser;
 use siftr::{
+    contents::Contents,
     matcher::{Case, Matcher, MatcherOptions},
     printer::{Format, Printer},
     searcher::{SearchOptions, search},
@@ -147,23 +148,22 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
             // Clones do not share the regex engine's scratch space, so threads
             // never contend for it.
             let matcher = matcher.clone();
-            let (mut haystack, mut out) = (vec![], vec![]);
+            let (mut buffer, mut out) = (vec![], vec![]);
             let app = &app;
             move |found| {
-                let result = found.and_then(|found| match read(&found.path, &mut haystack) {
-                    Ok(()) => Ok(found),
-                    Err(error) => Err((found.path, error)),
-                });
-                match result {
-                    Ok(Found { path, explicit }) => {
-                        app.search_bytes(&matcher, &path, explicit, &haystack, &mut out)
-                    }
-                    Err((path, error)) => {
-                        app.failed.store(true, Relaxed);
-                        eprintln!("siftr: {}: {error}", path.display());
-                        ControlFlow::Continue(())
-                    }
-                }
+                let failure = match found {
+                    Err(failure) => failure,
+                    Ok(Found { path, explicit }) => match Contents::of(&path, &mut buffer) {
+                        Ok(haystack) => {
+                            return app
+                                .search_bytes(&matcher, &path, explicit, &haystack, &mut out);
+                        }
+                        Err(error) => (path, error),
+                    },
+                };
+                app.failed.store(true, Relaxed);
+                eprintln!("siftr: {}: {}", failure.0.display(), failure.1);
+                ControlFlow::Continue(())
             }
         });
     }
@@ -289,11 +289,6 @@ impl Output {
             let _ = results.iter().try_for_each(|(_, bytes)| self.print(bytes));
         }
     }
-}
-
-fn read(path: &Path, haystack: &mut Vec<u8>) -> io::Result<()> {
-    haystack.clear();
-    File::open(path)?.read_to_end(haystack).map(drop)
 }
 
 /// A NUL byte near the start means binary. This is the rule git uses.
