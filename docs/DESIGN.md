@@ -32,6 +32,7 @@ performance claim backed by a measurement someone else can re-run.
 |---|---|---|
 | `matcher` | Turn patterns and flags into one line-safe regex | files, output |
 | `searcher` | Find matching and context lines in a byte buffer | files, output format |
+| `contents` | Read or map a file | what is in it |
 | `glob` | Match one gitignore-style glob against a path | ignore files |
 | `ignore` | Parse ignore files; decide whether a path is ignored | threads |
 | `walk` | Visit every eligible file on N threads | searching |
