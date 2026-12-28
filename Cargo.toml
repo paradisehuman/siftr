@@ -1,0 +1,21 @@
+[package]
+name = "siftr"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "A fast, parallel, gitignore-aware grep"
+license = "MIT"
+repository = "https://github.com/paradisehuman/siftr"
+readme = "README.md"
+keywords = ["grep", "search", "regex", "cli"]
+categories = ["command-line-utilities", "text-processing"]
+
+[dependencies]
+memchr = "2"
+regex-automata = "0.4"
+regex-syntax = "0.8"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
