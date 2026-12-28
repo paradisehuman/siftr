@@ -4,3 +4,4 @@ pub mod glob;
 pub mod ignore;
 pub mod matcher;
 pub mod searcher;
+pub mod walk;
