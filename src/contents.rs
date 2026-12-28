@@ -6,8 +6,9 @@ use memmap2::Mmap;
 
 /// Files at least this large are mapped rather than read.
 ///
-/// Measured on an M1 Pro: up to 1 MiB, mapping is as fast as reading or up to
-/// 9% slower. At 4 MiB it is 26% faster, and at 16 MiB 43% faster.
+/// Measured on an M1 Pro (`bench/bench.py sizes`): up to 1 MiB, mapping is as
+/// fast as reading or up to 6% slower. At 4 MiB it is 28% faster, and at 16 MiB
+/// 43% faster.
 const MAP_FROM: u64 = 4 << 20;
 
 #[derive(Debug)]
