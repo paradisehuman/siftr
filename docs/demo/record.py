@@ -21,7 +21,7 @@ SCENES = [
     r"siftr 'fn \w+_rules'",
     r"siftr -t rust -C1 'impl Drop'",
     r"siftr -S -w -c glob src",
-    r"siftr -o 'Token::\w+\(' src/glob.rs | sort -u",
+    r"siftr -N -o 'Token::\w+' src/glob.rs | sort -u",
 ]
 COLUMNS, ROWS = 84, 20
 SIZE, PAD = 20, 18
