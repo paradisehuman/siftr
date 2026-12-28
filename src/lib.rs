@@ -1,4 +1,5 @@
 //! The parts of a grep-style search tool. See `docs/DESIGN.md`.
 
+pub mod glob;
 pub mod matcher;
 pub mod searcher;
