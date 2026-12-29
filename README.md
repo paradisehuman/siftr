@@ -27,6 +27,11 @@ with Rust 1.88 or later:
 cargo install --git https://github.com/paradisehuman/siftr
 ```
 
+The macOS binary isn't notarized by Apple, so macOS may block it if you download
+it in a browser. Building with `cargo install` avoids that. To use the download
+anyway, run it once, then choose Open Anyway in System Settings → Privacy &
+Security.
+
 ## Use
 
 ```sh
